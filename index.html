@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1">
+<meta name="theme-color" content="#000000">
+<!-- Let it behave like an app if added to the iOS home screen -->
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Ad-Free">
+<title>Ad-Free Player</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Crect width='100' height='100' rx='22' fill='%23000'/%3E%3Cpolygon points='40,32 40,68 70,50' fill='%23fff'/%3E%3C/svg%3E">
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; height: 100%;
+    background: #000; color: #f2f2f2;
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overscroll-behavior: none;
+  }
+  body { display: flex; align-items: center; justify-content: center; }
+
+  /* ---- Player ---- */
+  #stage { width: 100%; height: 100%; display: none; align-items: center; justify-content: center; }
+  #stage.on { display: flex; }
+  .frame-wrap {
+    position: relative;
+    width: 100%;
+    max-height: 100%;
+    aspect-ratio: 16 / 9;
+    background: #000;
+  }
+  .frame-wrap iframe {
+    position: absolute; inset: 0;
+    width: 100%; height: 100%; border: 0;
+  }
+
+  /* ---- Fallback / paste screen ---- */
+  #pad {
+    width: 100%; max-width: 460px;
+    padding: 28px 22px calc(28px + env(safe-area-inset-bottom));
+    text-align: center;
+  }
+  #pad.hidden { display: none; }
+  .logo { font-size: 40px; line-height: 1; margin-bottom: 6px; }
+  h1 { font-size: 21px; font-weight: 600; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { font-size: 14px; color: #9a9a9a; margin: 0 0 22px; }
+  .row { display: flex; gap: 8px; }
+  input {
+    flex: 1; min-width: 0;
+    padding: 14px 14px; font-size: 16px;
+    background: #161616; color: #fff;
+    border: 1px solid #2c2c2c; border-radius: 12px;
+    outline: none;
+  }
+  input:focus { border-color: #555; }
+  button {
+    padding: 14px 18px; font-size: 16px; font-weight: 600;
+    background: #fff; color: #000;
+    border: 0; border-radius: 12px;
+    cursor: pointer; white-space: nowrap;
+  }
+  button:active { opacity: .7; }
+  .err { color: #ff6b6b; font-size: 13px; min-height: 18px; margin-top: 12px; }
+  .hint { margin-top: 26px; font-size: 12px; color: #6a6a6a; line-height: 1.5; }
+</style>
+</head>
+<body>
+
+  <!-- Where the video lives -->
+  <main id="stage"><div class="frame-wrap" id="frameWrap"></div></main>
+
+  <!-- Shown when no URL was passed in -->
+  <section id="pad">
+    <div class="logo">▶</div>
+    <h1>Ad-Free Player</h1>
+    <p class="sub">Paste a YouTube link, or share to me from the app.</p>
+    <div class="row">
+      <input id="box" type="url" inputmode="url" autocomplete="off"
+             autocapitalize="off" spellcheck="false"
+             placeholder="https://youtu.be/…">
+      <button id="go">Play</button>
+    </div>
+    <div class="err" id="err"></div>
+    <p class="hint">No ads · no comments · no sidebar.<br>Nothing is stored or tracked.</p>
+  </section>
+
+<script>
+(function () {
+  "use strict";
+
+  // Turn "1h2m3s", "2m30s", "90s", or "90" into seconds.
+  function toSeconds(t) {
+    if (!t) return 0;
+    if (/^\d+$/.test(t)) return parseInt(t, 10);
+    var m = String(t).match(/(?:(\d+)h)?(?:(\d+)m)?(?:(\d+)s)?/);
+    if (!m) return 0;
+    return (+m[1] || 0) * 3600 + (+m[2] || 0) * 60 + (+m[3] || 0);
+  }
+
+  // Pull the video id, start time, and playlist out of whatever was shared.
+  function parse(input) {
+    if (!input) return null;
+    input = String(input).trim();
+
+    // Bare 11-char id?
+    if (/^[A-Za-z0-9_-]{11}$/.test(input)) return { id: input, start: 0, list: null };
+
+    // Find a URL even if it's buried in shared text.
+    var url = null;
+    try { url = new URL(input); }
+    catch (e) {
+      var hit = input.match(/https?:\/\/[^\s]+/);
+      if (hit) { try { url = new URL(hit[0]); } catch (e2) {} }
+    }
+
+    var id = null, start = 0, list = null;
+
+    if (url) {
+      var host = url.hostname.replace(/^www\.|^m\.|^music\./, "");
+      var path = url.pathname;
+      if (host === "youtu.be") {
+        id = path.slice(1).split("/")[0];
+      } else {
+        id = url.searchParams.get("v");
+        var mm = path.match(/\/(embed|shorts|live|v)\/([A-Za-z0-9_-]{11})/);
+        if (!id && mm) id = mm[2];
+      }
+      start = toSeconds(url.searchParams.get("t") || url.searchParams.get("start"));
+      list = url.searchParams.get("list");
+    }
+
+    // Last-ditch: regex an id out of the raw string.
+    if (!id) {
+      var r = input.match(/(?:youtu\.be\/|[?&]v=|\/embed\/|\/shorts\/|\/live\/)([A-Za-z0-9_-]{11})/);
+      if (r) id = r[1];
+    }
+
+    if (!id || !/^[A-Za-z0-9_-]{11}$/.test(id)) return null;
+    return { id: id, start: start, list: list };
+  }
+
+  function embedUrl(p) {
+    var base = "https://www.youtube-nocookie.com/embed/" + encodeURIComponent(p.id);
+    var q = [
+      "playsinline=1",   // play inline on iPhone instead of forcing fullscreen
+      "autoplay=1",
+      "rel=0",           // keep "related" videos limited to the same channel
+      "modestbranding=1"
+    ];
+    if (p.start) q.push("start=" + p.start);
+    if (p.list)  q.push("list=" + encodeURIComponent(p.list));
+    return base + "?" + q.join("&");
+  }
+
+  function play(p) {
+    var f = document.createElement("iframe");
+    f.src = embedUrl(p);
+    f.allow = "accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture; web-share; fullscreen";
+    f.setAttribute("allowfullscreen", "");
+    document.getElementById("frameWrap").appendChild(f);
+    document.getElementById("pad").classList.add("hidden");
+    document.getElementById("stage").classList.add("on");
+    document.title = "Ad-Free Player";
+  }
+
+  // --- Did a link come in via the address bar? (?u=… from the Shortcut) ---
+  var params = new URLSearchParams(location.search);
+  var incoming = params.get("u") || params.get("v") || params.get("url");
+  // If the encoding got mangled, fall back to scanning the whole query string.
+  if (!incoming && /youtu\.?be/.test(location.search)) {
+    incoming = decodeURIComponent(location.search.replace(/^\?(u|v|url)=/, ""));
+  }
+
+  if (incoming) {
+    var p = parse(incoming);
+    if (p) { play(p); }
+    else {
+      // Couldn't read it — drop to the paste screen, pre-filled.
+      document.getElementById("box").value = incoming;
+      document.getElementById("err").textContent = "Couldn't read that link — check it and tap Play.";
+    }
+  }
+
+  // --- Manual paste fallback ---
+  function submit() {
+    var v = document.getElementById("box").value;
+    var p = parse(v);
+    if (p) play(p);
+    else document.getElementById("err").textContent = "That doesn't look like a YouTube link.";
+  }
+  document.getElementById("go").addEventListener("click", submit);
+  document.getElementById("box").addEventListener("keydown", function (e) {
+    if (e.key === "Enter") submit();
+  });
+})();
+</script>
+</body>
+</html>
